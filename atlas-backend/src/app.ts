@@ -1,0 +1,108 @@
+import type { PrismaClient } from '@prisma/client'
+import { Hono } from 'hono'
+import { prismaMiddleware, type Env } from './config/db.js'
+import { cors } from 'hono/cors'
+import { ModuleError } from './modules/admin-review/errors.js'
+import type { UserRecord } from './modules/auth/repository.js'
+import { buildAdminReviewModule } from './modules/admin-review/index.js'
+import { buildAuthModule } from './modules/auth/index.js'
+import { newsRoutes } from './modules/news/index.js'
+import { searchRouter } from './modules/search/search.routes.js'
+import { investorRoutes } from './modules/investor/investor.routes.js'
+import { founderRoutes } from './modules/founder/founder.routes.js'
+import { startupRoutes } from './modules/startups/startup.routes.js'
+import { ingestionRoutes } from './modules/ingestion/ingestion.router.js'
+import { buildUsersModule } from './modules/users/index.js'
+import { categoriesApp } from './modules/categories/categories.routes.js'
+import { jobsApp } from './modules/jobs/jobs.routes.js'
+import { adminProductApp, productApp } from './modules/products/product.routes.js'
+
+type Variables = {
+  prisma: PrismaClient
+  user: UserRecord
+}
+
+export type AppEnv = {
+  Bindings: Env
+  Variables: Variables
+}
+
+// Prisma can return BigInt values that JSON.stringify cannot serialize natively.
+if (!('toJSON' in BigInt.prototype)) {
+  Object.defineProperty(BigInt.prototype, 'toJSON', {
+    value() {
+      return this.toString()
+    },
+    configurable: true,
+    writable: true,
+  })
+}
+
+const app = new Hono<AppEnv>()
+
+app.use('*', cors())
+app.use('*', prismaMiddleware)
+
+app.onError((error, c) => {
+  if (error instanceof ModuleError) {
+    return c.json(
+      {
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(error.details === undefined ? {} : { details: error.details }),
+        },
+      },
+      error.statusCode as any,
+    )
+  }
+
+  console.error('Unhandled error:', error)
+  return c.json(
+    {
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'An unexpected error occurred.',
+      },
+    },
+    500,
+  )
+})
+
+app.get('/', (c) => {
+  return c.json({ hello: 'world' })
+})
+
+app.get('/health', async (c) => {
+  try {
+    await c.var.prisma.$queryRaw`SELECT 1`
+    return c.json({ status: 'OK', database: 'connected' })
+  } catch (error) {
+    console.error('[Database] Health check failed:', error)
+    return c.json(
+      {
+        status: 'ERROR',
+        database: 'disconnected',
+        error: error instanceof Error ? error.message : 'Unknown error',
+      },
+      503,
+    )
+  }
+})
+
+// Feature routes
+app.route('/api/v1/auth', buildAuthModule())
+app.route('/api/v1/users', buildUsersModule())
+app.route('/api/v1/news', newsRoutes)
+app.route('/api/v1/startups', startupRoutes)
+app.route('/api/v1/investors', investorRoutes)
+app.route('/api/v1/founders', founderRoutes)
+app.route('/api/v1/search', searchRouter)
+app.route('/api', buildAdminReviewModule())
+app.route('/api/v1/ingestion', ingestionRoutes)
+app.route('/api/v1/categories', categoriesApp)
+app.route('/api/v1/jobs', jobsApp)
+app.route('/api/v1/products', productApp)
+app.route('/api/v1/admin/products', adminProductApp)
+
+export { app }
